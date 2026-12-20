@@ -1477,8 +1477,109 @@ function generateRandomOverstepTarget() {
   return (sec * 100 + ms) * 10;
 }
 
-const myClientId = 'usr_' + Math.random().toString(36).substring(2, 9);
-let currentUsername = sessionStorage.getItem('chrono_username') || localStorage.getItem('chrono_username') || '';
+// Persistent client & device identity (prevents same-device multi-tab farming & instant account hopping)
+const DEVICE_ID_STORAGE_KEY = 'chrono_device_id_v1';
+const USERNAME_LOCK_KEY = 'chrono_username_changed_at_v1';
+const USERNAME_CHANGE_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24 saat isim değiştirme sınırı
+
+function generateSecureId(prefix) {
+  try {
+    if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+      const arr = new Uint8Array(8);
+      window.crypto.getRandomValues(arr);
+      return prefix + Array.from(arr, b => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch (e) {}
+  return prefix + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 10);
+}
+
+function getOrCreateDeviceId() {
+  try {
+    let existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (existing && /^dev_[a-zA-Z0-9_-]{8,40}$/.test(existing)) return existing;
+    const created = generateSecureId('dev_');
+    localStorage.setItem(DEVICE_ID_STORAGE_KEY, created);
+    return created;
+  } catch (e) {
+    return generateSecureId('dev_');
+  }
+}
+
+const myDeviceId = getOrCreateDeviceId();
+const myClientId = generateSecureId('usr_');
+let currentUsername = localStorage.getItem('chrono_username') || sessionStorage.getItem('chrono_username') || '';
+if (currentUsername) {
+  try {
+    localStorage.setItem('chrono_username', currentUsername);
+    sessionStorage.setItem('chrono_username', currentUsername);
+  } catch (e) {}
+}
+
+// Lightweight device fingerprint (screen + timezone + platform) to deter incognito/multi-browser same-device 1v1
+function getDeviceSignature() {
+  try {
+    const raw = [
+      screen.width, screen.height, screen.colorDepth,
+      window.devicePixelRatio || 1,
+      Intl.DateTimeFormat().resolvedOptions().timeZone || '',
+      navigator.language || '',
+      navigator.hardwareConcurrency || 0
+    ].join('|');
+    let h = 2166136261;
+    for (let i = 0; i < raw.length; i++) {
+      h ^= raw.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return 'fp_' + (h >>> 0).toString(16);
+  } catch (e) {
+    return 'fp_unknown';
+  }
+}
+const myDeviceSig = getDeviceSignature();
+
+const RESERVED_USERNAMES = ['admin', 'administrator', 'mod', 'moderator', 'system', 'sistem', 'timerx', 'chronopulse', 'timi', 'timibot', 'timi bot', 'bot', 'owner', 'kurucu', 'dev', 'developer', 'staff', 'yetkili', 'testali'];
+
+function sanitizeUsername(raw) {
+  if (typeof raw !== 'string') return '';
+  // Remove invisible/control/bidi characters and collapse spaces
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length < 3 || cleaned.length > 15) return '';
+  if (!/^[a-zA-Z0-9ğüşıöçĞÜŞİÖÇ _.-]+$/.test(cleaned)) return '';
+  return cleaned;
+}
+
+function isReservedUsername(name) {
+  const n = normalizeUser(name).replace(/[\s_.-]+/g, '');
+  return RESERVED_USERNAMES.some(r => n === r.replace(/[\s_.-]+/g, '') || n.startsWith('timibot'));
+}
+
+function isSameDevicePlayer(data) {
+  if (!data) return false;
+  if (data.senderId && data.senderId === myClientId) return true;
+  if (data.deviceId && data.deviceId === myDeviceId) return true;
+  return false;
+}
+
+function isValidLeaderboardRecord(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  const uname = sanitizeUsername(String(rec.username || ''));
+  if (!uname || isReservedUsername(uname)) return false;
+  const allowedModes = ['timi', 'normal', 'guess', 'overstep', 'matchsec'];
+  if (rec.mode && !allowedModes.includes(rec.mode)) return false;
+  const ts = Number(rec.timestamp);
+  const now = Date.now();
+  // Reject missing, ancient (pre-2026), or future timestamps (> 2 min clock skew)
+  if (!Number.isFinite(ts) || ts < 1767225600000 || ts > now + 120000) return false;
+  if (typeof rec.userTime !== 'string' || rec.userTime.length > 24) return false;
+  if (typeof rec.targetText !== 'string' || rec.targetText.length > 48) return false;
+  if (rec.botTime != null && (typeof rec.botTime !== 'string' || rec.botTime.length > 24)) return false;
+  // Require valid win proof structure
+  if (!rec.id || typeof rec.id !== 'string' || !/^timi_win_\d{10,}_[a-zA-Z0-9]{4,12}$/.test(rec.id)) return false;
+  return true;
+}
 
 // DOM Elements
 const loginModal = document.getElementById('loginModal');
@@ -1957,7 +2058,7 @@ try {
 
 function broadcast(msg) {
   const msgId = msg.msgId || ('m_' + myClientId + '_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6));
-  const payload = { ...msg, msgId: msgId, senderId: myClientId, timestamp: Date.now() };
+  const payload = { ...msg, msgId: msgId, senderId: myClientId, deviceId: myDeviceId, deviceSig: myDeviceSig, timestamp: Date.now() };
 
   // Mark our own sent message as seen
   isDuplicateMessage(payload);
@@ -2013,20 +2114,38 @@ window.addEventListener('pagehide', () => {
 });
 
 let incomingInviteExpireTimer = null;
+const inviteSenderCooldown = new Map();
+function isAuthorizedOpponent(data) {
+  if (!currentMatch || !data || !data.senderId) return false;
+  if (isSameDevicePlayer(data)) return false;
+  const isP1 = data.senderId === currentMatch.p1ClientId;
+  const isP2 = data.senderId === currentMatch.p2ClientId;
+  if (currentMatch.p1ClientId && currentMatch.p2ClientId) {
+    return isP1 || isP2;
+  }
+  return true;
+}
+
 function handleRealtimeMessage(data) {
-  if (!data || data.senderId === myClientId) return;
+  if (!data || isSameDevicePlayer(data)) return;
 
   switch (data.type) {
-    case 'PING_PRESENCE':
-      if (data.username && data.senderId) {
+    case 'PING_PRESENCE': {
+      const cleanName = sanitizeUsername(String(data.username || ''));
+      if (cleanName && !isReservedUsername(cleanName) && data.senderId) {
+        // Same device/browser profile cannot appear as a rival in the 1v1 lobby
+        if (data.deviceId && data.deviceId === myDeviceId) return;
         activePlayersMap.set(data.senderId, {
           id: data.senderId,
-          username: String(data.username).slice(0, 20),
+          deviceId: data.deviceId || '',
+          deviceSig: data.deviceSig || '',
+          username: cleanName,
           lastSeen: Date.now()
         });
         renderPlayersList();
       }
       break;
+    }
 
     case 'LEAVE_PRESENCE':
       if (data.senderId && activePlayersMap.has(data.senderId)) {
@@ -2035,17 +2154,26 @@ function handleRealtimeMessage(data) {
       }
       break;
 
-    case 'INVITE_SEND':
+    case 'INVITE_SEND': {
       const isInviteForMe = (data.targetClientId && data.targetClientId === myClientId) ||
                             (!data.targetClientId && currentUsername && normalizeUser(data.targetUser) === normalizeUser(currentUsername));
       if (isInviteForMe) {
+        // Anti-self-VS & anti-invite-spam protection
+        if (data.deviceId && data.deviceId === myDeviceId) return;
+        if (data.deviceSig && myDeviceSig !== 'fp_unknown' && data.deviceSig === myDeviceSig) return;
+        const senderKey = data.senderId || data.fromClientId || '';
+        const lastInvAt = inviteSenderCooldown.get(senderKey) || 0;
+        if (Date.now() - lastInvAt < 6000) return;
+        inviteSenderCooldown.set(senderKey, Date.now());
+
         // If already inside a match, in mode selection, or showing this exact invite, ignore
         if (isArenaActive || pendingModeMatch || currentMatch) return;
         if (currentInvite && currentInvite.inviteId && currentInvite.inviteId === data.inviteId) return;
 
-        currentInvite = data;
+        const safeSenderName = sanitizeUsername(String(data.fromUsername || '')) || 'Oyuncu';
+        currentInvite = { ...data, fromUsername: safeSenderName };
         currentInvite.fromClientId = data.senderId || data.fromClientId;
-        inviteSenderName.textContent = String(data.fromUsername || 'Oyuncu').slice(0, 20);
+        inviteSenderName.textContent = safeSenderName;
         incomingInviteModal.classList.remove('hidden');
         sounds.playChallengeInvite();
         lucide.createIcons();
@@ -2059,21 +2187,28 @@ function handleRealtimeMessage(data) {
         }, 25000);
       }
       break;
+    }
 
-    case 'INVITE_DECLINED':
+    case 'INVITE_DECLINED': {
       const isDeclineForMe = (data.toClientId && data.toClientId === myClientId) ||
                              (!data.toClientId && currentUsername && normalizeUser(data.toUser) === normalizeUser(currentUsername));
-      if (isDeclineForMe) {
+      if (isDeclineForMe && (!pendingSentInvite || !data.inviteId || pendingSentInvite.inviteId === data.inviteId)) {
         pendingSentInvite = null;
-        showAppToast(`❌ ${String(data.fromUsername || 'Oyuncu')} davetinizi reddetti.`, 'warning');
+        showAppToast(`❌ ${String(data.fromUsername || 'Oyuncu').slice(0, 15)} davetinizi reddetti.`, 'warning');
         renderPlayersList();
       }
       break;
+    }
 
-    case 'INVITE_ACCEPTED':
+    case 'INVITE_ACCEPTED': {
       const isAcceptForMe = (data.toClientId && data.toClientId === myClientId) ||
                             (!data.toClientId && currentUsername && normalizeUser(data.toUser) === normalizeUser(currentUsername));
       if (isAcceptForMe) {
+        if (data.deviceId && data.deviceId === myDeviceId) return;
+        if (data.deviceSig && myDeviceSig !== 'fp_unknown' && data.deviceSig === myDeviceSig) return;
+        // Must match an invite we actually sent
+        if (!pendingSentInvite || (data.inviteId && pendingSentInvite.inviteId !== data.inviteId)) return;
+        if (pendingSentInvite.targetClientId && data.senderId && data.senderId !== pendingSentInvite.targetClientId) return;
         // If already in match, ignore
         if (isArenaActive || currentMatch) return;
         pendingSentInvite = null;
@@ -2081,9 +2216,13 @@ function handleRealtimeMessage(data) {
         openModeSelectionModal(data.matchId, data.p1, data.p2, data.targetTime, data.guessDurationMs, data.overstepTargetMs, data.p1ClientId, data.p2ClientId);
       }
       break;
+    }
 
     case 'MODE_SELECT':
       if (pendingModeMatch && pendingModeMatch.matchId === data.matchId) {
+        if (pendingModeMatch.p1ClientId && pendingModeMatch.p2ClientId &&
+            data.senderId !== pendingModeMatch.p1ClientId && data.senderId !== pendingModeMatch.p2ClientId) return;
+        if (!['timi', 'normal', 'guess', 'overstep', 'matchsec'].includes(data.mode)) return;
         opponentModeChoice = data.mode;
         if (data.fromClientId) {
           if (data.fromUsername && pendingModeMatch.p1 && normalizeUser(data.fromUsername) === normalizeUser(pendingModeMatch.p1)) {
@@ -2097,57 +2236,63 @@ function handleRealtimeMessage(data) {
       break;
 
     case 'GUESS_SUBMIT':
-      if (currentMatch && currentMatch.matchId === data.matchId) {
-        opponentGuess = data.guess;
+      if (currentMatch && currentMatch.matchId === data.matchId && isAuthorizedOpponent(data)) {
+        const g = data.guess;
+        if (!g || !Number.isFinite(Number(g.totalMs)) || Number(g.totalMs) < 0 || Number(g.totalMs) > 600000) return;
+        opponentGuess = g;
         checkGuessOutcome();
       }
       break;
 
     case 'ARENA_STOP':
-      if (currentMatch && currentMatch.matchId === data.matchId) {
-        currentMatch.p2Result = data.result;
-        arenaP2Time.textContent = data.result.formatted;
-        arenaP2Diff.textContent = `Fark: ${data.result.diffText}`;
+      if (currentMatch && currentMatch.matchId === data.matchId && isAuthorizedOpponent(data)) {
+        const res = data.result;
+        if (!res || typeof res.formatted !== 'string' || !Number.isFinite(Number(res.elapsed))) return;
+        if (Number(res.elapsed) < 0 || Number(res.elapsed) > 3600000) return;
+        currentMatch.p2Result = res;
+        arenaP2Time.textContent = res.formatted.slice(0, 16);
+        arenaP2Diff.textContent = `Fark: ${String(res.diffText || '').slice(0, 20)}`;
         checkArenaOutcome();
       }
       break;
 
     case 'ARENA_REMATCH':
-      if (currentMatch && currentMatch.matchId === data.matchId) {
+      if (currentMatch && currentMatch.matchId === data.matchId && isAuthorizedOpponent(data)) {
         openModeSelectionModal(data.newMatchId, currentMatch.p1, currentMatch.p2, data.targetTime, data.guessDurationMs, data.overstepTargetMs, data.p1ClientId || currentMatch.p1ClientId, data.p2ClientId || currentMatch.p2ClientId);
       }
       break;
 
     case 'OVERSTEP_TURN_STARTED':
-      if (currentMatch && currentMatch.matchId === data.matchId) {
+      if (currentMatch && currentMatch.matchId === data.matchId && isAuthorizedOpponent(data)) {
         if (overstepOpponentLiveBox && overstepOpponentLiveButton) {
           overstepOpponentLiveBox.className = 'w-full p-4 rounded-2xl bg-gradient-to-b from-red-950/80 to-slate-950 border-2 border-red-500 shadow-2xl shadow-red-500/50 text-center flex flex-col items-center justify-center transition-all duration-150 animate-pulse';
           overstepOpponentLiveButton.className = 'w-16 h-16 rounded-full bg-gradient-to-b from-red-500 via-red-600 to-red-800 border-2 border-red-400 shadow-[0_1px_0_#7f1d1d,0_0_25px_rgba(239,68,68,0.9)] flex flex-col items-center justify-center font-black text-[10px] text-white uppercase tracking-wider transition-all duration-100 select-none transform translate-y-1.5';
           overstepOpponentLiveLabel.textContent = 'BASILI! 🔥';
-          overstepOpponentLiveStatus.textContent = `🔥 ${data.fromUsername} ŞU AN BASIYOR! (İçinden süreyi say!)`;
+          overstepOpponentLiveStatus.textContent = `🔥 ${String(data.fromUsername || 'Rakip').slice(0, 15)} ŞU AN BASIYOR! (İçinden süreyi say!)`;
           overstepOpponentLiveStatus.className = 'text-xs font-black text-red-400 mt-2 animate-bounce';
         }
-        overstepTurnStatus.textContent = `🔥 ${data.fromUsername} sayacı başlattı... İçinden süreyi say!`;
+        overstepTurnStatus.textContent = `🔥 ${String(data.fromUsername || 'Rakip').slice(0, 15)} sayacı başlattı... İçinden süreyi say!`;
         overstepTurnStatus.className = 'p-3.5 rounded-xl bg-rose-500/20 border border-rose-500/40 text-xs sm:text-sm font-black text-rose-300 mt-3 animate-pulse text-center';
         sounds.playStart();
       }
       break;
 
     case 'OVERSTEP_TURN_STOPPED':
-      if (currentMatch && currentMatch.matchId === data.matchId) {
+      if (currentMatch && currentMatch.matchId === data.matchId && isAuthorizedOpponent(data)) {
+        if (!Number.isFinite(Number(data.newTotalMs)) || Number(data.newTotalMs) < 0 || Number(data.newTotalMs) > 600000) return;
         if (overstepOpponentLiveBox && overstepOpponentLiveButton) {
           overstepOpponentLiveBox.className = 'w-full p-4 rounded-2xl bg-slate-900/95 border-2 border-slate-700 text-center flex flex-col items-center justify-center transition-all duration-200';
           overstepOpponentLiveButton.className = 'w-16 h-16 rounded-full bg-slate-800 border-2 border-emerald-500 shadow-[0_6px_0_#064e3b] flex flex-col items-center justify-center font-black text-[10px] text-emerald-400 uppercase tracking-wider transition-all duration-150 select-none transform translate-y-0';
           overstepOpponentLiveLabel.textContent = 'DURDURDU 🛑';
-          overstepOpponentLiveStatus.textContent = `🛑 ${data.fromUsername} BUTONU BIRAKTI VE DURDURDU!`;
+          overstepOpponentLiveStatus.textContent = `🛑 ${String(data.fromUsername || 'Rakip').slice(0, 15)} BUTONU BIRAKTI VE DURDURDU!`;
           overstepOpponentLiveStatus.className = 'text-xs font-bold text-emerald-400 mt-2';
         }
-        runOverstepSuspenseEvaluation(data.fromUsername, data.newTotalMs, data.formatted, data.isBust);
+        runOverstepSuspenseEvaluation(String(data.fromUsername || 'Rakip').slice(0, 15), Number(data.newTotalMs), String(data.formatted || '').slice(0, 16), !!data.isBust);
       }
       break;
 
     case 'TIMI_CHAMPION_RECORD':
-      if (data.record) {
+      if (data.record && isValidLeaderboardRecord(data.record)) {
         mergeLeaderboardRecords([data.record]);
         showTimiVictoryToast(data.record);
       }
@@ -2179,7 +2324,7 @@ function mergeLeaderboardRecords(newRecords) {
   let changed = false;
 
   for (const rec of newRecords) {
-    if (!rec || !rec.username) continue;
+    if (!isValidLeaderboardRecord(rec)) continue;
     const exists = timiLeaderboardRecords.some(r => {
       if (r.id && rec.id && r.id === rec.id) return true;
       if (r.username === rec.username && r.timestamp === rec.timestamp) return true;
@@ -2324,13 +2469,18 @@ function showTimiVictoryToast(record) {
   }, 5000);
 }
 
+let lastTimiWinAt = 0;
 function recordTimiDefeat(mode, targetText, userTime, botTime, userDiff, botDiff) {
   if (!isBotMatch || currentBotDifficulty !== 'timi') {
     return;
   }
-  const winnerName = currentUsername || 'Şampiyon';
+  // Rate-limit wins (minimum 8 seconds between recorded victories)
+  if (Date.now() - lastTimiWinAt < 8000) return;
+  const winnerName = sanitizeUsername(currentUsername);
+  if (!winnerName || isReservedUsername(winnerName)) return;
+  lastTimiWinAt = Date.now();
   const record = {
-    id: 'timi_win_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+    id: 'timi_win_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6),
     username: winnerName,
     mode: mode,
     modeTitle: mode === 'timi' ? 'TİMİ MOD' : (mode === 'normal' ? 'NORMAL MOD' : (mode === 'guess' ? 'TAHMİN ET' : 'HEDEFİ AŞMA')),
@@ -2456,16 +2606,37 @@ userProfileBtn.addEventListener('click', () => {
 
 loginForm.addEventListener('submit', (e) => {
   e.preventDefault();
-  const uname = usernameInput.value.trim();
-  if (uname) {
-    currentUsername = uname;
+  const uname = sanitizeUsername(usernameInput.value);
+  if (!uname) {
+    showAppToast('Kullanıcı adı 3-15 karakter olmalı ve sadece harf, rakam, boşluk, . _ - içerebilir.', 'error');
+    return;
+  }
+  if (isReservedUsername(uname)) {
+    showAppToast('Bu kullanıcı adı rezerve edilmiştir (admin/bot/timi). Lütfen başka bir isim seçin.', 'error');
+    return;
+  }
+  // Enforce 24h rename cooldown once a username is already set
+  if (currentUsername && normalizeUser(uname) !== normalizeUser(currentUsername)) {
+    try {
+      const changedAt = Number(localStorage.getItem(USERNAME_LOCK_KEY) || 0);
+      const elapsed = Date.now() - changedAt;
+      if (changedAt > 0 && elapsed < USERNAME_CHANGE_COOLDOWN_MS) {
+        const hrsLeft = Math.ceil((USERNAME_CHANGE_COOLDOWN_MS - elapsed) / 3600000);
+        showAppToast(`Güvenlik kuralı: İsminizi tekrar değiştirmek için ${hrsLeft} saat beklemelisiniz.`, 'warning');
+        return;
+      }
+    } catch (err) {}
+  }
+  currentUsername = uname;
+  try {
     sessionStorage.setItem('chrono_username', currentUsername);
     localStorage.setItem('chrono_username', currentUsername);
-    updateHeaderUser();
-    loginModal.classList.add('hidden');
-    broadcast({ type: 'PING_PRESENCE', username: currentUsername });
-    sounds.playBeep(660, 'sine', 0.1, 0.2);
-  }
+    localStorage.setItem(USERNAME_LOCK_KEY, String(Date.now()));
+  } catch (err) {}
+  updateHeaderUser();
+  loginModal.classList.add('hidden');
+  broadcast({ type: 'PING_PRESENCE', username: currentUsername, hello: true, force: true });
+  sounds.playBeep(660, 'sine', 0.1, 0.2);
 });
 
 if (!currentUsername) {
@@ -2498,42 +2669,46 @@ function renderPlayersList() {
   const entries = [];
   for (let [key, player] of activePlayersMap.entries()) {
     if (!player || !player.username) continue;
-    const uname = String(player.username);
     if (player.id === myClientId) continue;
+    if (player.deviceId && player.deviceId === myDeviceId) continue;
+    const isSameFp = !!(player.deviceSig && myDeviceSig !== 'fp_unknown' && player.deviceSig === myDeviceSig);
+    const uname = String(player.username);
     if (filter && !normalizeUser(uname).includes(filter)) continue;
     const isPending = !!(pendingSentInvite && (pendingSentInvite.targetClientId === player.id || (!pendingSentInvite.targetClientId && normalizeUser(pendingSentInvite.targetUser) === normalizeUser(uname))));
-    entries.push({ key, player, uname, isPending });
+    entries.push({ key, player, uname, isPending, isSameFp });
   }
 
-  const sig = filter + '|' + entries.map(e => `${e.player.id}:${e.uname}:${e.isPending ? 1 : 0}`).join(',');
+  const sig = filter + '|' + entries.map(e => `${e.player.id}:${e.uname}:${e.isPending ? 1 : 0}:${e.isSameFp ? 1 : 0}`).join(',');
   if (sig === lastPlayersRenderSig && playersList.children.length > 0) return;
   lastPlayersRenderSig = sig;
 
   playersList.innerHTML = '';
 
-  entries.forEach(({ player, uname, isPending }) => {
+  entries.forEach(({ player, uname, isPending, isSameFp }) => {
     const safeName = escapeHtml(uname);
     const safeInitials = escapeHtml(uname.substring(0, 2).toUpperCase());
     const safeId = escapeHtml(player.id);
+    const blocked = isPending || isSameFp;
+    const btnLabel = isSameFp ? 'Aynı Cihaz' : (isPending ? 'Gönderildi...' : 'DAVET ET');
     const item = document.createElement('div');
     item.className = 'flex items-center justify-between p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 hover:border-purple-500/50 transition-all';
 
     item.innerHTML = `
       <div class="flex items-center space-x-3 min-w-0">
-        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-purple-500/30 to-indigo-500/20 border border-purple-400/40 flex items-center justify-center font-black text-purple-300 font-mono text-sm shrink-0">
+        <div class="w-9 h-9 rounded-xl bg-purple-500/20 border border-purple-400/40 flex items-center justify-center font-black text-purple-300 font-mono text-sm shrink-0">
           ${safeInitials}
         </div>
         <div class="min-w-0">
           <span class="font-bold text-white font-mono text-sm block truncate">${safeName}</span>
-          <span class="text-[10px] text-emerald-400 font-semibold flex items-center space-x-1">
-            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span>Çevrimiçi (Dünya Geneli)</span>
+          <span class="text-[10px] ${isSameFp ? 'text-amber-400' : 'text-emerald-400'} font-semibold flex items-center space-x-1">
+            <span class="w-1.5 h-1.5 rounded-full ${isSameFp ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}"></span>
+            <span>${isSameFp ? 'Aynı cihaz tespit edildi (VS kapalı)' : 'Çevrimiçi (Dünya Geneli)'}</span>
           </span>
         </div>
       </div>
-      <button class="invite-btn shrink-0 px-4 py-2 rounded-xl ${isPending ? 'bg-slate-700 text-slate-400 cursor-not-allowed' : 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:brightness-110 text-white shadow-md shadow-purple-500/20'} font-bold text-xs transition-all active:scale-95 flex items-center space-x-1.5" data-user="${safeName}" data-client-id="${safeId}" ${isPending ? 'disabled' : ''}>
-        <i data-lucide="${isPending ? 'clock' : 'swords'}" class="w-3.5 h-3.5"></i>
-        <span>${isPending ? 'Gönderildi...' : 'DAVET ET'}</span>
+      <button class="invite-btn shrink-0 px-4 py-2 rounded-xl ${blocked ? 'bg-slate-700 text-slate-400 cursor-not-allowed' : 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:brightness-110 text-white shadow-md shadow-purple-500/20'} font-bold text-xs transition-all active:scale-95 flex items-center space-x-1.5" data-user="${safeName}" data-client-id="${safeId}" ${blocked ? 'disabled' : ''}>
+        <i data-lucide="${isSameFp ? 'shield-alert' : (isPending ? 'clock' : 'swords')}" class="w-3.5 h-3.5"></i>
+        <span>${btnLabel}</span>
       </button>
     `;
     playersList.appendChild(item);

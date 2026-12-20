@@ -725,8 +725,11 @@
   }
 
   /* --------- TİMİ botu yenildiğinde liderlik tablosuna kaydet --------- */
+  var msLastWinAt = 0;
   function recordWin(targetCentis, myDiff, opDiff) {
     if (!st || !st.isBot || difficulty() !== 'timi') return;
+    if (Date.now() - msLastWinAt < 8000) return;
+    msLastWinAt = Date.now();
     var rec = {
       id: 'timi_win_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9),
       username: (g('currentUsername') || 'Şampiyon'),

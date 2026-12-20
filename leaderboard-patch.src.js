@@ -68,13 +68,39 @@
       .replace(/"/g, '&quot;');
   }
 
+  var RESERVED_NAMES = ['admin', 'administrator', 'mod', 'moderator', 'system', 'sistem', 'timerx', 'chronopulse', 'timi', 'timibot', 'timi bot', 'bot', 'owner', 'kurucu', 'dev', 'developer', 'staff', 'yetkili'];
+  var ALLOWED_MODES = ['timi', 'normal', 'guess', 'overstep', 'matchsec'];
+
+  function isValidLeaderboardRec(rec) {
+    if (!rec || typeof rec !== 'object') return false;
+    var rawName = String(rec.username || '')
+      .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+      .replace(/\s+/g, ' ').trim();
+    if (rawName.length < 3 || rawName.length > 15) return false;
+    if (!/^[a-zA-Z0-9ğüşıöçĞÜŞİÖÇ _.-]+$/.test(rawName)) return false;
+    var norm = rawName.toLocaleLowerCase('tr').replace(/[\s_.-]+/g, '');
+    for (var i = 0; i < RESERVED_NAMES.length; i++) {
+      var r = RESERVED_NAMES[i].replace(/[\s_.-]+/g, '');
+      if (norm === r || norm.indexOf('timibot') === 0) return false;
+    }
+    if (rec.mode && ALLOWED_MODES.indexOf(rec.mode) === -1) return false;
+    var ts = Number(rec.timestamp);
+    if (!isFinite(ts) || ts < 1767225600000 || ts > Date.now() + 120000) return false;
+    if (typeof rec.userTime !== 'string' || rec.userTime.length > 24) return false;
+    if (typeof rec.targetText !== 'string' || rec.targetText.length > 48) return false;
+    if (rec.botTime != null && (typeof rec.botTime !== 'string' || rec.botTime.length > 24)) return false;
+    if (!rec.id || typeof rec.id !== 'string' || !/^timi_win_\d{10,}_[a-zA-Z0-9]{4,12}$/.test(rec.id)) return false;
+    return true;
+  }
+
   function isPurged(rec) {
     if (!rec) return true;
     if (rec.id && typeof rec.id === 'string' && rec.id.indexOf('timi_seed_') === 0) return true;
     try {
       var name = String(rec.username || '').trim().toLowerCase();
       if (!name) return true;
-      return PURGE_USERS.indexOf(name) > -1;
+      if (PURGE_USERS.indexOf(name) > -1) return true;
+      return !isValidLeaderboardRec(rec);
     } catch (e) {
       return false;
     }
@@ -550,6 +576,7 @@
   /* ==========================================================================
      KORUMALI TİMİ GALİBİYETİ KAYDEDİCİSİ (SADECE TİMİ ZORLUĞU)
      ========================================================================== */
+  var lastDirectWinAt = 0;
   function recordTimiWinDirect(mode, targetText, userTime, botTime, userDiff, botDiff) {
     var diff = '';
     try { diff = (typeof currentBotDifficulty !== 'undefined' ? currentBotDifficulty : (window.currentBotDifficulty || '')); } catch(e) {}
@@ -558,7 +585,12 @@
     if (!isBot || diff !== 'timi') {
       return null;
     }
-    var winnerName = window.currentUsername || localStorage.getItem('chrono_username') || 'Şampiyon';
+    if (Date.now() - lastDirectWinAt < 8000) {
+      return null;
+    }
+    var winnerName = String(window.currentUsername || localStorage.getItem('chrono_username') || '').trim();
+    if (!winnerName || winnerName.length < 3 || winnerName.length > 15) return null;
+    lastDirectWinAt = Date.now();
     var modeName = mode === 'timi' ? 'TİMİ MOD (NO LOOK)' : (mode === 'normal' ? 'NORMAL MOD' : (mode === 'guess' ? 'TAHMİN ET' : (mode === 'overstep' ? 'HEDEFİ AŞMA' : 'AYNI SANİYE')));
 
     var record = {
@@ -574,6 +606,7 @@
       timestamp: Date.now()
     };
 
+    if (!isValidLeaderboardRec(record)) return null;
     safeMergeRecords([record]);
     safePublishLeaderboardRetained();
 
