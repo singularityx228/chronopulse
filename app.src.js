@@ -2506,6 +2506,10 @@ function recordTimiDefeat(mode, targetText, userTime, botTime, userDiff, botDiff
 
   publishLeaderboardRetained();
 
+  if (window.TimerXSupabase && typeof window.TimerXSupabase.submitVictory === 'function') {
+    window.TimerXSupabase.submitVictory(record, myDeviceId).catch(() => {});
+  }
+
   broadcast({
     type: 'TIMI_CHAMPION_RECORD',
     record: record
@@ -2627,16 +2631,42 @@ loginForm.addEventListener('submit', (e) => {
       }
     } catch (err) {}
   }
-  currentUsername = uname;
-  try {
-    sessionStorage.setItem('chrono_username', currentUsername);
-    localStorage.setItem('chrono_username', currentUsername);
-    localStorage.setItem(USERNAME_LOCK_KEY, String(Date.now()));
-  } catch (err) {}
-  updateHeaderUser();
-  loginModal.classList.add('hidden');
-  broadcast({ type: 'PING_PRESENCE', username: currentUsername, hello: true, force: true });
-  sounds.playBeep(660, 'sine', 0.1, 0.2);
+  // Server-authoritative registration & uniqueness/cooldown check (Supabase)
+  if (window.TimerXSupabase && typeof window.TimerXSupabase.registerPlayer === 'function') {
+    window.TimerXSupabase.registerPlayer(myDeviceId, uname).then((res) => {
+      if (res && res.ok === false) {
+        if (res.error === 'username_taken') {
+          showAppToast('Bu kullanıcı adı başka bir oyuncu tarafından kullanılıyor! Başka bir isim seçin.', 'error');
+          return;
+        }
+        if (res.error === 'cooldown') {
+          showAppToast(`Güvenlik kuralı: İsminizi tekrar değiştirmek için ${res.wait_hours || 24} saat beklemelisiniz.`, 'warning');
+          return;
+        }
+        showAppToast('Geçersiz veya rezerve kullanıcı adı.', 'error');
+        return;
+      }
+      const verifiedName = (res && res.username) ? res.username : uname;
+      finalizeLogin(verifiedName);
+    }).catch(() => {
+      finalizeLogin(uname);
+    });
+  } else {
+    finalizeLogin(uname);
+  }
+
+  function finalizeLogin(finalName) {
+    currentUsername = finalName;
+    try {
+      sessionStorage.setItem('chrono_username', currentUsername);
+      localStorage.setItem('chrono_username', currentUsername);
+      localStorage.setItem(USERNAME_LOCK_KEY, String(Date.now()));
+    } catch (err) {}
+    updateHeaderUser();
+    loginModal.classList.add('hidden');
+    broadcast({ type: 'PING_PRESENCE', username: currentUsername, hello: true, force: true });
+    sounds.playBeep(660, 'sine', 0.1, 0.2);
+  }
 });
 
 if (!currentUsername) {

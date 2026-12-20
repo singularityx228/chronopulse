@@ -611,6 +611,12 @@
     safePublishLeaderboardRetained();
 
     try {
+      if (window.TimerXSupabase && typeof window.TimerXSupabase.submitVictory === 'function') {
+        window.TimerXSupabase.submitVictory(record).catch(function () {});
+      }
+    } catch (e) {}
+
+    try {
       if (typeof window.showTimiVictoryToast === 'function') {
         window.showTimiVictoryToast(record);
       }
