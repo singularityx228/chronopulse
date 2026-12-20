@@ -71,15 +71,21 @@
     });
   }
 
-  // 2. Canlı FPS Ölçer
+  // 2. Akıllı Canlı FPS Ölçer (Yalnızca Ayarlar modalı açıkken ve sekme görünürken çalışır)
   var fpsFrames = 0;
   var fpsLastTime = performance.now();
   var currentFps = 60;
   var fpsBadge = null;
+  var fpsRafId = null;
 
   function measureFps(now) {
+    var modal = document.getElementById('settingsModal');
+    if (!modal || modal.classList.contains('hidden') || document.visibilityState === 'hidden') {
+      fpsRafId = null;
+      return;
+    }
     fpsFrames++;
-    if (now - fpsLastTime >= 1000) {
+    if (now - fpsLastTime >= 600) {
       currentFps = Math.round((fpsFrames * 1000) / (now - fpsLastTime));
       fpsFrames = 0;
       fpsLastTime = now;
@@ -90,9 +96,22 @@
         else fpsBadge.className = 'font-mono text-red-400 font-bold ml-2';
       }
     }
-    requestAnimationFrame(measureFps);
+    fpsRafId = requestAnimationFrame(measureFps);
   }
-  requestAnimationFrame(measureFps);
+
+  function startFpsMonitor() {
+    if (fpsRafId) return;
+    fpsFrames = 0;
+    fpsLastTime = performance.now();
+    fpsRafId = requestAnimationFrame(measureFps);
+  }
+
+  function stopFpsMonitor() {
+    if (fpsRafId) {
+      cancelAnimationFrame(fpsRafId);
+      fpsRafId = null;
+    }
+  }
 
   // 3. Modal Kontrolleri & Event Dinleyicileri
   function initSettingsUI() {
@@ -105,12 +124,14 @@
       settingsBtn.addEventListener('click', function () {
         settingsModal.classList.remove('hidden');
         updateButtonsUI();
+        startFpsMonitor();
       });
     }
 
     if (closeSettingsModalBtn && settingsModal) {
       closeSettingsModalBtn.addEventListener('click', function () {
         settingsModal.classList.add('hidden');
+        stopFpsMonitor();
       });
     }
 
@@ -118,9 +139,15 @@
       settingsModal.addEventListener('click', function (e) {
         if (e.target === settingsModal) {
           settingsModal.classList.add('hidden');
+          stopFpsMonitor();
         }
       });
     }
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') stopFpsMonitor();
+      else if (settingsModal && !settingsModal.classList.contains('hidden')) startFpsMonitor();
+    });
 
     // Buton tıklamaları
     var container = document.getElementById('graphicsPresetsContainer');

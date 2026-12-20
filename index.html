@@ -42,8 +42,8 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
     <script src="https://unpkg.com/lucide@latest"></script><script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script><script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script><script>window.mqtt||document.write('<script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.5/dist/mqtt.min.js"><\/script>')</script>
-    <link rel="stylesheet" href="style.css?v=1.3.0">
-    <script src="perf-patch.js?v=1.8.0" defer></script>
+    <link rel="stylesheet" href="style.css?v=2.0.0">
+    <script src="perf-patch.js?v=2.0.0" defer></script>
   </head>
   <body oncontextmenu="return!1" class="bg-cyber-bg text-slate-100 min-h-screen flex flex-col font-sans selection:bg-brand-500 selection:text-black overflow-x-hidden">
     <div class="fixed inset-0 pointer-events-none z-0 overflow-hidden">
@@ -98,6 +98,10 @@
                 <span class="text-brand-500">X</span>
               </span>
               <span class="hidden lg:inline-block text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 ml-2 bg-purple-500/20 text-purple-400 border border-purple-500/30 rounded-full" data-i18n="headerLiveBadge">🌍 Canlı Global 1v1</span>
+              <span id="netStatusPill" class="hidden md:inline-flex items-center gap-1.5 text-[10px] uppercase font-bold tracking-wider px-2.5 py-0.5 ml-1.5 bg-slate-900/90 text-slate-300 border border-slate-700/80 rounded-full">
+                <span id="netStatusDot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                <span id="netStatusLabel">Bağlanıyor...</span>
+              </span>
             </div>
           </div>
         </div>
@@ -211,8 +215,8 @@
             <div class="flex items-center space-x-1.5">
               <span class="w-2 h-2 rounded-full bg-brand-500 animate-ping">
               </span>
-              <span data-i18n="activeTargetPrefix">
-                Aktif Hedef:
+              <span class="inline-flex items-center gap-1.5">
+                <span data-i18n="activeTargetPrefix">Aktif Hedef:</span>
                 <strong id="activeTargetLabel" class="text-brand-glow font-mono">00.05.00 (5.00 Saniye)</strong>
               </span>
             </div>
@@ -446,14 +450,13 @@
         <div class="flex-1 overflow-y-auto space-y-2 pr-1 min-h-[200px]" id="playersList">
         </div>
         <div class="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-500">
-          <span data-i18n="vsYouLabel">
-            Siz:
-            <strong id="currentUsernameLabel" class="text-purple-400 font-mono">--</strong>
+          <span>
+            <span data-i18n="vsYouLabel">Siz:</span>
+            <strong id="currentUsernameLabel" class="text-purple-400 font-mono ml-1">--</strong>
           </span>
           <span class="flex items-center space-x-1.5">
-            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse">
-            </span>
-            <span data-i18n="vsLivePool">Global Canlı Havuz</span>
+            <span id="vsNetStatusDot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+            <span id="vsNetStatusLabel" data-i18n="vsLivePool">Global Canlı Havuz</span>
           </span>
         </div>
       </div>
@@ -902,7 +905,7 @@
         </div>
       </div>
     </div>
-    <script src="app.js?v=3.5.0"></script><script src="leaderboard-patch.js?v=3.5.0"></script><script src="matchsecond-patch.js?v=1.4.0"></script><script src="sync-fix-patch.js?v=1.1.0"></script>
+    <script src="app.js?v=4.0.0"></script><script src="leaderboard-patch.js?v=4.0.0"></script><script src="matchsecond-patch.js?v=4.0.0"></script><script src="sync-fix-patch.js?v=1.2.0"></script>
     <div id="settingsModal" class="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-xl flex items-center justify-center p-3 sm:p-4 hidden animate-fadeIn">
       <div class="bg-cyber-card border-2 border-brand-500/50 rounded-3xl max-w-xl w-full p-4 sm:p-6 shadow-2xl relative flex flex-col max-h-[92vh]">
         <button id="closeSettingsModalBtn" class="absolute top-4 right-4 p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white transition-all z-10">
@@ -1015,6 +1018,6 @@
         </div>
       </div>
     </div>
-    <script src="settings-patch.js?v=1.8.0"></script>
+    <script src="settings-patch.js?v=2.0.0"></script>
   </body>
 </html>

@@ -50,7 +50,7 @@
   var PRESENCE_FORCE_MS = 3000;
   var SYNC_REQ_MS = 30000;
   var POLL_CACHE_MS = 20000;
-  var PRESENCE_GRACE_EXTRA = 67000; /* app.js prunes at lastSeen + 8000 */
+  var PRESENCE_GRACE_EXTRA = 42000; /* app.js prunes at lastSeen + 8000 (~50s total; LEAVE_PRESENCE clears instantly) */
 
   var RELAY_BASE = ''; /* e.g. 'https://relay.example.com' (ntfy-compatible server) */
   function cfgRelay() {
@@ -466,8 +466,8 @@
     if (data.senderId && data.senderId === me) return;
     if (data.type === 'PING_PRESENCE') {
       var map = lex('activePlayersMap');
-      if (map && typeof map.get === 'function' && data.username) {
-        var p = map.get(data.username);
+      if (map && typeof map.get === 'function') {
+        var p = (data.senderId && map.get(data.senderId)) || (data.username && map.get(data.username));
         if (p) p.lastSeen = Date.now() + PRESENCE_GRACE_EXTRA;
       }
       if (data.hello) scheduleHelloReply();
@@ -700,7 +700,6 @@
         es.addEventListener('open', function () { esLast = Date.now(); });
         es.addEventListener('message', function () { esLast = Date.now(); });
         es.addEventListener('keepalive', function () { esLast = Date.now(); });
-        es.addEventListener('open', function () { esLast = Date.now(); });
       } catch (e) {}
     }
     var alive = (ws && ws.readyState === 1 && now - wsLast < 110000) ||

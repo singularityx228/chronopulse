@@ -541,12 +541,26 @@ function applyLanguage(lang) {
   if (flagEl) flagEl.textContent = flags[lang] || '🇹🇷';
   if (labelEl) labelEl.textContent = labels[lang] || 'TR';
 
-  // Apply data-i18n text content
+  // Apply data-i18n text content (never destroy elements containing child tags)
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const key = el.getAttribute('data-i18n');
     const val = t(key);
-    if (val) el.textContent = val;
+    if (!val) return;
+    if (el.children.length === 0) {
+      el.textContent = val;
+    }
   });
+
+  // Update composite elements that contain nested markup safely
+  const activeTargetWrap = document.querySelector('[data-i18n="activeTargetPrefix"]');
+  if (activeTargetWrap && !document.getElementById('activeTargetLabel')) {
+    activeTargetWrap.innerHTML = `${escapeHtml(t('activeTargetPrefix'))} <strong id="activeTargetLabel" class="text-brand-glow font-mono">00.05.00</strong>`;
+  }
+  const btnTextEl = document.getElementById('btnText');
+  if (btnTextEl) {
+    btnTextEl.textContent = (typeof swIsRunning !== 'undefined' && swIsRunning) ? t('btnStop') : t('btnStart');
+  }
+  if (typeof updateNetStatusUI === 'function') updateNetStatusUI();
 
   // Apply data-i18n-placeholder
   document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
@@ -921,7 +935,7 @@ function startStopwatch() {
   swRafId = requestAnimationFrame(updateStopwatch);
 
   mainActionBtn.classList.add('running');
-  btnText.textContent = 'DURDUR';
+  btnText.textContent = t('btnStop');
   btnIcon.setAttribute('data-lucide', 'square');
   lapBtn.disabled = false;
   chronoGlow.classList.remove('bg-brand-500/5');
@@ -1063,7 +1077,7 @@ function stopStopwatch() {
   renderStopwatch(finalElapsed);
 
   mainActionBtn.classList.remove('running');
-  btnText.textContent = 'BAŞLA';
+  btnText.textContent = t('btnStart');
   btnIcon.setAttribute('data-lucide', 'play');
   lapBtn.disabled = true;
   chronoGlow.classList.remove('bg-red-500/15');
@@ -1082,7 +1096,7 @@ function resetStopwatch() {
   renderStopwatch(0);
 
   mainActionBtn.classList.remove('running');
-  btnText.textContent = 'BAŞLA';
+  btnText.textContent = t('btnStart');
   btnIcon.setAttribute('data-lucide', 'play');
   lapBtn.disabled = true;
   chronoGlow.className = 'absolute w-72 h-72 rounded-full bg-brand-500/5 blur-3xl pointer-events-none transition-all duration-700';
@@ -1697,6 +1711,88 @@ function normalizeUser(str) {
   return String(str).trim().toLocaleLowerCase('tr');
 }
 
+function escapeHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// Non-blocking modern toast notification (replaces native alert())
+let appToastTimer = null;
+function showAppToast(message, type = 'info') {
+  try {
+    let el = document.getElementById('cpAppToast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'cpAppToast';
+      el.className = 'fixed bottom-5 right-5 z-[9999] max-w-sm px-4 py-3 rounded-2xl border backdrop-blur-xl shadow-2xl text-xs sm:text-sm font-bold flex items-center gap-2.5 transition-all duration-300 opacity-0 translate-y-4 pointer-events-none';
+      document.body.appendChild(el);
+    }
+    const styles = {
+      info: 'bg-slate-900/95 border-cyan-500/50 text-cyan-200 shadow-cyan-500/20',
+      success: 'bg-emerald-950/95 border-emerald-400/60 text-emerald-200 shadow-emerald-500/25',
+      warning: 'bg-amber-950/95 border-amber-400/60 text-amber-200 shadow-amber-500/25',
+      error: 'bg-rose-950/95 border-rose-500/60 text-rose-200 shadow-rose-500/25'
+    };
+    el.className = `fixed bottom-5 right-5 z-[9999] max-w-sm px-4 py-3 rounded-2xl border backdrop-blur-xl shadow-2xl text-xs sm:text-sm font-bold flex items-center gap-2.5 transition-all duration-300 ${styles[type] || styles.info}`;
+    el.textContent = String(message || '');
+    requestAnimationFrame(() => {
+      el.classList.remove('opacity-0', 'translate-y-4');
+      el.classList.add('opacity-100', 'translate-y-0');
+    });
+    if (appToastTimer) clearTimeout(appToastTimer);
+    appToastTimer = setTimeout(() => {
+      el.classList.add('opacity-0', 'translate-y-4');
+      el.classList.remove('opacity-100', 'translate-y-0');
+    }, 4000);
+  } catch (e) {}
+}
+
+// Live Connection Status Indicator
+let mqttFailCount = 0;
+let mqttRetryTimer = null;
+function updateNetStatusUI() {
+  try {
+    const wsOk = !!(universalWs && universalWs.readyState === 1);
+    const sseOk = !!(universalEventSource && universalEventSource.readyState === 1);
+    const mqttOk = !!(mqttClient && mqttClient.connected);
+    const online = navigator.onLine !== false;
+    const dot = document.getElementById('netStatusDot');
+    const label = document.getElementById('netStatusLabel');
+    const vsDot = document.getElementById('vsNetStatusDot');
+    const vsLabel = document.getElementById('vsNetStatusLabel');
+
+    let state = 'connecting';
+    if (!online) state = 'offline';
+    else if (wsOk || sseOk || mqttOk) state = 'online';
+
+    const dotClass = state === 'online'
+      ? 'w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+      : state === 'offline'
+        ? 'w-2 h-2 rounded-full bg-rose-500'
+        : 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
+
+    const text = state === 'online'
+      ? (currentLang === 'en' ? 'Live' : currentLang === 'es' ? 'En vivo' : 'Canlı')
+      : state === 'offline'
+        ? (currentLang === 'en' ? 'Offline' : currentLang === 'es' ? 'Sin conexión' : 'Çevrimdışı')
+        : (currentLang === 'en' ? 'Connecting...' : currentLang === 'es' ? 'Conectando...' : 'Bağlanıyor...');
+
+    if (dot) dot.className = dotClass;
+    if (label) label.textContent = text;
+    if (vsDot) vsDot.className = dotClass;
+    if (vsLabel) {
+      const channels = [wsOk ? 'WSS' : '', sseOk ? 'SSE' : '', mqttOk ? 'MQTT' : ''].filter(Boolean).join('+');
+      vsLabel.textContent = state === 'online' ? `${text}${channels ? ' (' + channels + ')' : ''}` : text;
+    }
+  } catch (e) {}
+}
+window.addEventListener('online', updateNetStatusUI);
+window.addEventListener('offline', updateNetStatusUI);
+
 // Universal Port 443 Engine (Cloudflare HTTPS & SSE & WSS - 100% Pardus, Linux, Win10/11, Mobile Uyumlu)
 function initUniversal443Engine() {
   try {
@@ -1705,8 +1801,9 @@ function initUniversal443Engine() {
       ws.onopen = () => {
         universalWs = ws;
         console.log('[TimerX] Universal Port 443 WSS Connected');
+        updateNetStatusUI();
         if (currentUsername) {
-          broadcast({ type: 'PING_PRESENCE', username: currentUsername });
+          broadcast({ type: 'PING_PRESENCE', username: currentUsername, hello: true, force: true });
         }
       };
       ws.onmessage = (event) => {
@@ -1721,11 +1818,13 @@ function initUniversal443Engine() {
       };
       ws.onclose = () => {
         universalWs = null;
+        updateNetStatusUI();
         setTimeout(initUniversal443Engine, 4000);
       };
       ws.onerror = () => {
-        try { ws.close(); } catch(e){}
+        try { ws.close(); } catch (e) {}
         universalWs = null;
+        updateNetStatusUI();
       };
     }
   } catch (e) {}
@@ -1733,6 +1832,9 @@ function initUniversal443Engine() {
   try {
     if (typeof EventSource !== 'undefined' && !universalEventSource) {
       universalEventSource = new EventSource(NTFY_BASE_URL + '/sse');
+      universalEventSource.onopen = () => {
+        updateNetStatusUI();
+      };
       universalEventSource.onmessage = (event) => {
         try {
           const item = JSON.parse(event.data);
@@ -1744,6 +1846,7 @@ function initUniversal443Engine() {
         } catch (e) {}
       };
       universalEventSource.onerror = () => {
+        updateNetStatusUI();
         // EventSource otomatik olarak yeniden bağlanır
       };
     }
@@ -1754,6 +1857,12 @@ function connectToBroker(index) {
   if (typeof mqtt === 'undefined') return;
   if (mqttClient && mqttClient.connected) return;
   if (isConnecting) return;
+  if (document.visibilityState === 'hidden') return;
+
+  if (mqttRetryTimer) {
+    clearTimeout(mqttRetryTimer);
+    mqttRetryTimer = null;
+  }
 
   isConnecting = true;
   activeBrokerIndex = index % BROKER_SERVERS.length;
@@ -1765,25 +1874,35 @@ function connectToBroker(index) {
       clientId: clientId,
       keepalive: 30,
       clean: true,
-      reconnectPeriod: 4000,
+      reconnectPeriod: 0,
       connectTimeout: 5000
     });
 
     let connectTimer = setTimeout(() => {
       if (!client.connected) {
-        console.warn(`[TimerX] Broker ${brokerUrl} timeout, trying fallback...`);
-        try { client.end(true); } catch(e){}
+        try { client.end(true); } catch (e) {}
         isConnecting = false;
-        connectToBroker(activeBrokerIndex + 1);
+        mqttFailCount = Math.min(mqttFailCount + 1, 10);
+        // Back off smoothly once a full pass through brokers has failed
+        const waitMs = mqttFailCount >= BROKER_SERVERS.length
+          ? Math.min(60000, 4000 * Math.pow(1.6, mqttFailCount - BROKER_SERVERS.length + 1))
+          : 1500;
+        mqttRetryTimer = setTimeout(() => {
+          mqttRetryTimer = null;
+          connectToBroker(activeBrokerIndex + 1);
+        }, waitMs);
+        updateNetStatusUI();
       }
     }, 5500);
 
     client.on('connect', () => {
       clearTimeout(connectTimer);
       isConnecting = false;
+      mqttFailCount = 0;
       mqttClient = client;
       console.log(`[TimerX] Connected to Cloud Realtime Broker: ${brokerUrl}`);
-      
+      updateNetStatusUI();
+
       client.subscribe(MQTT_TOPIC, { qos: 0 });
       client.subscribe(MQTT_LEADERBOARD_TOPIC, { qos: 1 });
 
@@ -1808,19 +1927,24 @@ function connectToBroker(index) {
       } catch (e) {}
     });
 
-    client.on('error', (err) => {
-      // Auto reconnect handled by client
+    client.on('error', () => {
+      updateNetStatusUI();
     });
 
     client.on('close', () => {
       isConnecting = false;
+      updateNetStatusUI();
     });
 
     mqttClient = client;
   } catch (err) {
     isConnecting = false;
-    console.warn(`Broker error on ${brokerUrl}:`, err);
-    setTimeout(() => connectToBroker(activeBrokerIndex + 1), 2000);
+    mqttFailCount = Math.min(mqttFailCount + 1, 10);
+    const waitMs = Math.min(60000, 2000 * Math.pow(1.6, mqttFailCount));
+    mqttRetryTimer = setTimeout(() => {
+      mqttRetryTimer = null;
+      connectToBroker(activeBrokerIndex + 1);
+    }, waitMs);
   }
 }
 
@@ -1842,18 +1966,19 @@ function broadcast(msg) {
 
   // 1. Local BroadcastChannel + LocalStorage
   try {
-    if (vsChannel) { try { vsChannel.postMessage(payload); } catch(e){} }
+    if (vsChannel) { try { vsChannel.postMessage(payload); } catch (e) {} }
     localStorage.setItem('chrono_realtime_event', JSON.stringify({ ...payload, _rand: Math.random() }));
   } catch (e) {}
 
-  // 2. Port 443 Universal Engine (Cloudflare HTTPS POST - Dünyadaki tüm cihaz ve ağlarda 100% çalışır)
+  // 2. Port 443 Universal Engine (text/plain skips CORS preflight on strict proxies/firewalls)
   try {
     fetch(NTFY_BASE_URL, {
       method: 'POST',
       body: jsonStr,
       headers: {
-        'Content-Type': 'application/json'
-      }
+        'Content-Type': 'text/plain;charset=UTF-8'
+      },
+      keepalive: msg.type === 'LEAVE_PRESENCE'
     }).catch(() => {});
   } catch (e) {}
 
@@ -1865,54 +1990,94 @@ function broadcast(msg) {
   }
 }
 
+// Explicit leave announcement when closing tab / navigating away
+window.addEventListener('pagehide', () => {
+  try {
+    if (!currentUsername) return;
+    const payload = {
+      type: 'LEAVE_PRESENCE',
+      username: currentUsername,
+      senderId: myClientId,
+      msgId: 'leave_' + myClientId + '_' + Date.now(),
+      timestamp: Date.now()
+    };
+    const jsonStr = JSON.stringify(payload);
+    if (vsChannel) { try { vsChannel.postMessage(payload); } catch (e) {} }
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon(NTFY_BASE_URL, new Blob([jsonStr], { type: 'text/plain;charset=UTF-8' }));
+    }
+    if (mqttClient && mqttClient.connected) {
+      try { mqttClient.publish(MQTT_TOPIC, jsonStr, { qos: 0 }); } catch (e) {}
+    }
+  } catch (e) {}
+});
+
+let incomingInviteExpireTimer = null;
 function handleRealtimeMessage(data) {
   if (!data || data.senderId === myClientId) return;
 
   switch (data.type) {
     case 'PING_PRESENCE':
-      if (data.username && (normalizeUser(data.username) !== normalizeUser(currentUsername) || data.senderId !== myClientId)) {
-        activePlayersMap.set(data.username, {
+      if (data.username && data.senderId) {
+        activePlayersMap.set(data.senderId, {
           id: data.senderId,
-          username: data.username,
+          username: String(data.username).slice(0, 20),
           lastSeen: Date.now()
         });
         renderPlayersList();
       }
       break;
 
+    case 'LEAVE_PRESENCE':
+      if (data.senderId && activePlayersMap.has(data.senderId)) {
+        activePlayersMap.delete(data.senderId);
+        renderPlayersList();
+      }
+      break;
+
     case 'INVITE_SEND':
       const isInviteForMe = (data.targetClientId && data.targetClientId === myClientId) ||
-                            (currentUsername && normalizeUser(data.targetUser) === normalizeUser(currentUsername));
+                            (!data.targetClientId && currentUsername && normalizeUser(data.targetUser) === normalizeUser(currentUsername));
       if (isInviteForMe) {
-        // If already inside a match or in mode selection, ignore new invites
+        // If already inside a match, in mode selection, or showing this exact invite, ignore
         if (isArenaActive || pendingModeMatch || currentMatch) return;
+        if (currentInvite && currentInvite.inviteId && currentInvite.inviteId === data.inviteId) return;
 
         currentInvite = data;
         currentInvite.fromClientId = data.senderId || data.fromClientId;
-        inviteSenderName.textContent = data.fromUsername;
+        inviteSenderName.textContent = String(data.fromUsername || 'Oyuncu').slice(0, 20);
         incomingInviteModal.classList.remove('hidden');
         sounds.playChallengeInvite();
         lucide.createIcons();
+
+        if (incomingInviteExpireTimer) clearTimeout(incomingInviteExpireTimer);
+        incomingInviteExpireTimer = setTimeout(() => {
+          if (currentInvite && currentInvite.inviteId === data.inviteId) {
+            currentInvite = null;
+            incomingInviteModal.classList.add('hidden');
+          }
+        }, 25000);
       }
       break;
 
     case 'INVITE_DECLINED':
       const isDeclineForMe = (data.toClientId && data.toClientId === myClientId) ||
-                             (currentUsername && normalizeUser(data.toUser) === normalizeUser(currentUsername));
+                             (!data.toClientId && currentUsername && normalizeUser(data.toUser) === normalizeUser(currentUsername));
       if (isDeclineForMe) {
         pendingSentInvite = null;
-        alert(`❌ ${data.fromUsername} davetinizi reddetti.`);
+        showAppToast(`❌ ${String(data.fromUsername || 'Oyuncu')} davetinizi reddetti.`, 'warning');
         renderPlayersList();
       }
       break;
 
     case 'INVITE_ACCEPTED':
       const isAcceptForMe = (data.toClientId && data.toClientId === myClientId) ||
-                            (currentUsername && normalizeUser(data.toUser) === normalizeUser(currentUsername));
+                            (!data.toClientId && currentUsername && normalizeUser(data.toUser) === normalizeUser(currentUsername));
       if (isAcceptForMe) {
         // If already in match, ignore
         if (isArenaActive || currentMatch) return;
         pendingSentInvite = null;
+        if (incomingInviteExpireTimer) { clearTimeout(incomingInviteExpireTimer); incomingInviteExpireTimer = null; }
         openModeSelectionModal(data.matchId, data.p1, data.p2, data.targetTime, data.guessDurationMs, data.overstepTargetMs, data.p1ClientId, data.p2ClientId);
       }
       break;
@@ -2112,23 +2277,23 @@ function renderLeaderboard() {
           </div>
           <div>
             <div class="flex items-center space-x-1.5">
-              <span class="font-black text-white text-xs sm:text-sm tracking-wide font-sans">${crown}${rec.username}</span>
+              <span class="font-black text-white text-xs sm:text-sm tracking-wide font-sans">${crown}${escapeHtml(rec.username)}</span>
               <span class="text-[9px] sm:text-[10px] px-1.5 py-0.2 rounded font-bold bg-amber-400/20 text-amber-300 border border-amber-400/30 font-sans">
-                ${rec.modeTitle || 'TİMİ BOT'}
+                ${escapeHtml(rec.modeTitle || 'TİMİ BOT')}
               </span>
             </div>
             <div class="text-[10px] sm:text-[11px] text-amber-400/90 font-mono mt-0.5">
-              🎯 ${rec.targetText}
+              🎯 ${escapeHtml(rec.targetText)}
             </div>
           </div>
         </div>
 
         <div class="text-right font-mono shrink-0">
           <div class="text-xs sm:text-sm font-black text-brand-glow">
-            ${rec.userTime} <span class="text-[10px] font-bold text-emerald-400">(${rec.userDiff})</span>
+            ${escapeHtml(rec.userTime)} <span class="text-[10px] font-bold text-emerald-400">(${escapeHtml(rec.userDiff)})</span>
           </div>
           <div class="text-[10px] text-rose-400 font-semibold">
-            TİMİ BOT: ${rec.botTime} (${rec.botDiff})
+            TİMİ BOT: ${escapeHtml(rec.botTime)} (${escapeHtml(rec.botDiff)})
           </div>
           <div class="text-[9px] text-slate-500 mt-0.5 font-sans">
             ${formatTimeAgo(rec.timestamp)}
@@ -2232,6 +2397,22 @@ window.addEventListener('storage', (e) => {
   }
 });
 
+// Close non-match modals with Escape key or backdrop click
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    const ls = document.getElementById('leaderboardModal');
+    const vm = document.getElementById('vsModal');
+    const sm = document.getElementById('settingsModal');
+    if (ls && !ls.classList.contains('hidden')) ls.classList.add('hidden');
+    else if (vm && !vm.classList.contains('hidden')) vm.classList.add('hidden');
+    else if (sm && !sm.classList.contains('hidden')) sm.classList.add('hidden');
+  }
+});
+['leaderboardModal', 'vsModal'].forEach(id => {
+  const m = document.getElementById(id);
+  if (m) m.addEventListener('click', (e) => { if (e.target === m) m.classList.add('hidden'); });
+});
+
 // Single Presence Heartbeat (every 2.5s)
 setInterval(() => {
   if (currentUsername) {
@@ -2310,44 +2491,55 @@ closeVsModalBtn.addEventListener('click', () => {
   vsModal.classList.add('hidden');
 });
 
+let lastPlayersRenderSig = '';
 function renderPlayersList() {
   if (!playersList) return;
   const filter = normalizeUser(playerSearchInput.value);
+  const entries = [];
+  for (let [key, player] of activePlayersMap.entries()) {
+    if (!player || !player.username) continue;
+    const uname = String(player.username);
+    if (player.id === myClientId) continue;
+    if (filter && !normalizeUser(uname).includes(filter)) continue;
+    const isPending = !!(pendingSentInvite && (pendingSentInvite.targetClientId === player.id || (!pendingSentInvite.targetClientId && normalizeUser(pendingSentInvite.targetUser) === normalizeUser(uname))));
+    entries.push({ key, player, uname, isPending });
+  }
+
+  const sig = filter + '|' + entries.map(e => `${e.player.id}:${e.uname}:${e.isPending ? 1 : 0}`).join(',');
+  if (sig === lastPlayersRenderSig && playersList.children.length > 0) return;
+  lastPlayersRenderSig = sig;
+
   playersList.innerHTML = '';
 
-  let count = 0;
-  for (let [uname, player] of activePlayersMap.entries()) {
-    if (normalizeUser(uname) === normalizeUser(currentUsername) && player.id === myClientId) continue;
-    if (filter && !normalizeUser(uname).includes(filter)) continue;
-
-    count++;
+  entries.forEach(({ player, uname, isPending }) => {
+    const safeName = escapeHtml(uname);
+    const safeInitials = escapeHtml(uname.substring(0, 2).toUpperCase());
+    const safeId = escapeHtml(player.id);
     const item = document.createElement('div');
     item.className = 'flex items-center justify-between p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 hover:border-purple-500/50 transition-all';
-    
-    const isPending = pendingSentInvite && normalizeUser(pendingSentInvite.targetUser) === normalizeUser(uname);
 
     item.innerHTML = `
-      <div class="flex items-center space-x-3">
-        <div class="w-9 h-9 rounded-xl bg-purple-500/20 border border-purple-500/40 flex items-center justify-center font-black text-purple-400 font-mono text-sm">
-          ${uname.substring(0, 2).toUpperCase()}
+      <div class="flex items-center space-x-3 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-purple-500/30 to-indigo-500/20 border border-purple-400/40 flex items-center justify-center font-black text-purple-300 font-mono text-sm shrink-0">
+          ${safeInitials}
         </div>
-        <div>
-          <span class="font-bold text-white font-mono text-sm block">${uname}</span>
+        <div class="min-w-0">
+          <span class="font-bold text-white font-mono text-sm block truncate">${safeName}</span>
           <span class="text-[10px] text-emerald-400 font-semibold flex items-center space-x-1">
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
             <span>Çevrimiçi (Dünya Geneli)</span>
           </span>
         </div>
       </div>
-      <button class="invite-btn px-4 py-2 rounded-xl ${isPending ? 'bg-slate-700 text-slate-400 cursor-not-allowed' : 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:brightness-110 text-white shadow-md shadow-purple-500/20'} font-bold text-xs transition-all active:scale-95 flex items-center space-x-1.5" data-user="${uname}" data-client-id="${player.id}" ${isPending ? 'disabled' : ''}>
+      <button class="invite-btn shrink-0 px-4 py-2 rounded-xl ${isPending ? 'bg-slate-700 text-slate-400 cursor-not-allowed' : 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:brightness-110 text-white shadow-md shadow-purple-500/20'} font-bold text-xs transition-all active:scale-95 flex items-center space-x-1.5" data-user="${safeName}" data-client-id="${safeId}" ${isPending ? 'disabled' : ''}>
         <i data-lucide="${isPending ? 'clock' : 'swords'}" class="w-3.5 h-3.5"></i>
         <span>${isPending ? 'Gönderildi...' : 'DAVET ET'}</span>
       </button>
     `;
     playersList.appendChild(item);
-  }
+  });
 
-  if (count === 0) {
+  if (entries.length === 0) {
     playersList.innerHTML = `
       <div class="text-center py-8 text-slate-500 text-xs">
         <i data-lucide="globe" class="w-8 h-8 mx-auto mb-2 opacity-40 text-purple-400"></i>
@@ -2356,21 +2548,23 @@ function renderPlayersList() {
     `;
   }
 
-  document.querySelectorAll('.invite-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
+  playersList.querySelectorAll('.invite-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
       const targetUser = btn.getAttribute('data-user');
       const targetClientId = btn.getAttribute('data-client-id');
-      
+
       const inviteId = 'inv_' + myClientId + '_' + Date.now();
       pendingSentInvite = {
         inviteId: inviteId,
         targetUser: targetUser,
+        targetClientId: targetClientId,
         timestamp: Date.now()
       };
 
+      lastPlayersRenderSig = '';
       btn.disabled = true;
       btn.innerHTML = '<i data-lucide="clock" class="w-3.5 h-3.5"></i><span>Gönderildi...</span>';
-      
+
       const randomTarget = generateRandomVsTarget();
       const randomGuessDuration = generateRandomGuessDuration();
       const randomOverstepTarget = generateRandomOverstepTarget();
@@ -2392,19 +2586,21 @@ function renderPlayersList() {
       setTimeout(() => {
         if (pendingSentInvite && pendingSentInvite.inviteId === inviteId) {
           pendingSentInvite = null;
+          lastPlayersRenderSig = '';
           renderPlayersList();
         }
       }, 12000);
     });
   });
 
-  lucide.createIcons();
+  lucide.createIcons({ root: playersList });
 }
 
 playerSearchInput.addEventListener('input', renderPlayersList);
 
 acceptInviteBtn.addEventListener('click', () => {
   if (!currentInvite) return;
+  if (incomingInviteExpireTimer) { clearTimeout(incomingInviteExpireTimer); incomingInviteExpireTimer = null; }
   incomingInviteModal.classList.add('hidden');
 
   const matchId = 'match_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4);
@@ -2437,6 +2633,7 @@ acceptInviteBtn.addEventListener('click', () => {
 
 declineInviteBtn.addEventListener('click', () => {
   if (!currentInvite) return;
+  if (incomingInviteExpireTimer) { clearTimeout(incomingInviteExpireTimer); incomingInviteExpireTimer = null; }
   incomingInviteModal.classList.add('hidden');
 
   broadcast({
@@ -3554,7 +3751,7 @@ function addOverstepLogItem(player) {
   item.innerHTML = `
     <div class="flex items-center space-x-2">
       <span class="text-slate-500 font-mono font-bold">#${overstepPassCountVal}</span>
-      <span class="font-bold text-slate-200">${player}</span>
+      <span class="font-bold text-slate-200">${escapeHtml(player)}</span>
     </div>
     <div class="flex items-center space-x-2">
       <span class="font-mono text-slate-500 font-bold">??.?? sn</span>
@@ -3578,7 +3775,7 @@ function renderFullOverstepHistory() {
     row.innerHTML = `
       <div class="flex items-center space-x-2">
         <span class="text-slate-400 font-bold">Tur #${item.passNum}</span>
-        <span class="font-bold text-white">${item.player}</span>
+        <span class="font-bold text-white">${escapeHtml(item.player)}</span>
       </div>
       <div class="flex items-center space-x-2">
         <span class="font-bold ${item.isBust ? 'text-rose-400 font-mono text-sm' : 'text-emerald-400'}">${item.formattedTime} sn</span>

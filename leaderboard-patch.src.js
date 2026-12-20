@@ -184,14 +184,16 @@
 
     renderGroupedLeaderboard();
 
-    // Sekmeler arası anlık ilet
-    try {
-      localStorage.setItem('chrono_realtime_event', JSON.stringify({
-        type: 'SYNC_LEADERBOARD_RECORDS',
-        records: merged,
-        _rand: Math.random()
-      }));
-    } catch (e) {}
+    // Sekmeler arası anlık ilet (yalnızca yeni kayıt eklendiyse)
+    if (added > 0) {
+      try {
+        localStorage.setItem('chrono_realtime_event', JSON.stringify({
+          type: 'SYNC_LEADERBOARD_RECORDS',
+          records: merged,
+          _rand: Math.random()
+        }));
+      } catch (e) {}
+    }
 
     return added > 0;
   }
@@ -207,15 +209,13 @@
 
     var payload = JSON.stringify(recs);
 
-    // 1. Port 443 Evrensel Cloudflare Deposu (Kalıcı & 100% Güvenilir)
+    // 1. Port 443 Evrensel Cloudflare Deposu (Kalıcı & CORS preflight'sız)
     try {
       fetch(NTFY_LEADERBOARD_URL, {
         method: 'POST',
         body: payload,
         headers: {
-          'Title': 'Timi Leaderboard Sync',
-          'Tags': 'trophy',
-          'Content-Type': 'application/json'
+          'Content-Type': 'text/plain;charset=UTF-8'
         }
       }).catch(function () {});
     } catch (e) {}
@@ -273,10 +273,14 @@
     } catch (e) {}
   }
 
+  var lbEventSource = null;
+  var lbSseFails = 0;
   function initLeaderboardLiveStream() {
     try {
-      if (typeof EventSource === 'undefined') return;
+      if (typeof EventSource === 'undefined' || lbEventSource) return;
       var es = new EventSource(NTFY_LEADERBOARD_URL + '/sse');
+      lbEventSource = es;
+      es.onopen = function () { lbSseFails = 0; };
       es.onmessage = function (e) {
         try {
           var ev = JSON.parse(e.data);
@@ -294,6 +298,13 @@
             }
           }
         } catch (err) {}
+      };
+      es.onerror = function () {
+        if (es.readyState === 2) {
+          lbEventSource = null;
+          lbSseFails = Math.min(lbSseFails + 1, 6);
+          setTimeout(initLeaderboardLiveStream, Math.min(60000, 4000 * Math.pow(2, lbSseFails)));
+        }
       };
     } catch (e) {}
   }
